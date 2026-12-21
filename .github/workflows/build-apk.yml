@@ -1,0 +1,67 @@
+name: Axegram
+on:
+  workflow_dispatch:
+    inputs:
+      server_ip:
+        description: IPv4 компьютера с сервером
+        required: true
+        default: "10.0.2.2"
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Unpack project
+        run: unzip -q axegram-project-v2.zip
+      - id: up
+        run: echo "ref=$(cat axegram/client/UPSTREAM)" >> "$GITHUB_OUTPUT"
+      - uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        with:
+          tool-cache: false
+          android: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: forkgram/TelegramAndroid
+          ref: ${{ steps.up.outputs.ref }}
+          submodules: recursive
+          path: upstream
+          persist-credentials: false
+      - name: Apply Axegram changes
+        env:
+          SERVER_IP: ${{ inputs.server_ip }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install cryptography==45.0.7 pillow==11.3.0
+          "$RUNNER_TEMP/venv/bin/python" axegram/client/apply.py --src upstream --ip "$SERVER_IP"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: nttld/setup-ndk@6a7e9c5494a25c4842ca1011f710300132eacd94 # v1.4.2
+        with:
+          ndk-version: r27c
+          link-to-sdk: true
+      - name: Install native build tools
+        working-directory: upstream
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.2.12479018'
+          sudo apt update
+          sudo apt -y install ninja-build meson nasm gperf pkg-config unzip
+          for crate in TMessagesProj/jni/{rust-bundle,wallet-engine,twidget/rust,twidget/client}; do
+            (cd "$crate" && rustup show active-toolchain && rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android)
+          done
+      - name: Build arm64 release
+        working-directory: upstream
+        env:
+          ABIS: arm64-v8a
+        run: |
+          printf '\norg.gradle.workers.max=1\n' >> gradle.properties
+          ./gradlew :TMessagesProj_App:assembleAfatFd_v8aRelease -Parm64-v8a
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: axegram-apk
+          path: upstream/TMessagesProj_App/build/outputs/apk/afatFd_v8a/release/*.apk
+          if-no-files-found: error
